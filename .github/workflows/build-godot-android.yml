@@ -1,0 +1,141 @@
+name: Build Godot 4.8 Android PoC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-poc:
+    name: Build ARM64 APK (Zero Cost)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Java 17 (Compatible with Android Export Tools)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 3. Install Arabic TTF Font (Noto / Amiri via Ubuntu APT)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-core fonts-hosny-amiri fontconfig unzip curl
+          mkdir -p assets/fonts
+          FONT_PATH=$(find /usr/share/fonts -type f \( -iname "NotoSansArabic-Regular.ttf" -o -iname "Amiri-Regular.ttf" \) | head -n 1)
+          if [ -z "$FONT_PATH" ]; then
+            FONT_PATH=$(fc-match -f '%{file}\n' ":lang=ar" | head -n 1)
+          fi
+          echo "Selected Arabic font: $FONT_PATH"
+          test -n "$FONT_PATH" && test -f "$FONT_PATH"
+          cp "$FONT_PATH" assets/fonts/ArabicFont.ttf
+          ls -lh assets/fonts/ArabicFont.ttf
+
+      - name: 4. Download Godot 4.8-stable & Export Templates
+        run: |
+          GODOT_VER="4.8-stable"
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VER}"
+          mkdir -p /tmp/godot_bin /tmp/tpl_extract
+
+          curl -fSL -o /tmp/godot.zip "${BASE_URL}/Godot_v${GODOT_VER}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot_bin
+          GODOT_EXE=$(find /tmp/godot_bin -maxdepth 2 -type f -name "Godot_*" | head -n 1)
+          chmod +x "$GODOT_EXE"
+          sudo ln -sf "$GODOT_EXE" /usr/local/bin/godot
+          godot --version
+
+          curl -fSL -o /tmp/templates.tpz "${BASE_URL}/Godot_v${GODOT_VER}_export_templates.tpz"
+          unzip -q /tmp/templates.tpz -d /tmp/tpl_extract
+          VER_FOLDER=$(cat /tmp/tpl_extract/templates/version.txt | tr -d '\r\n ')
+          echo "Detected Export Template Folder: $VER_FOLDER"
+          mkdir -p "$HOME/.local/share/godot/export_templates/$VER_FOLDER"
+          mv /tmp/tpl_extract/templates/* "$HOME/.local/share/godot/export_templates/$VER_FOLDER/"
+          rm -rf /tmp/godot.zip /tmp/templates.tpz /tmp/tpl_extract
+
+      - name: 5. Create Debug Keystore & Configure Godot Android Settings
+        run: |
+          keytool -genkeypair -v \
+            -keystore /tmp/debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=MaribPoC,C=YE"
+
+          godot --headless --editor --quit --path . || true
+
+          python3 - << 'EOF'
+          import glob, os, re
+
+          cfg_dir = os.path.expanduser("~/.config/godot")
+          os.makedirs(cfg_dir, exist_ok=True)
+          files = glob.glob(os.path.join(cfg_dir, "editor_settings-*.tres"))
+          if not files:
+              files = [
+                  os.path.join(cfg_dir, "editor_settings-4.tres"),
+                  os.path.join(cfg_dir, "editor_settings-4.8.tres"),
+              ]
+
+          updates = {
+              "export/android/android_sdk_path": os.environ.get("ANDROID_HOME", "/usr/local/lib/android/sdk"),
+              "export/android/java_sdk_path": os.environ["JAVA_HOME"],
+              "export/android/debug_keystore": "/tmp/debug.keystore",
+              "export/android/debug_keystore_user": "androiddebugkey",
+              "export/android/debug_keystore_pass": "android",
+          }
+
+          for fp in files:
+              if os.path.exists(fp):
+                  with open(fp, "r", encoding="utf-8") as f:
+                      content = f.read()
+              else:
+                  content = '[gd_resource type="EditorSettings" format=3]\n\n[resource]\n'
+
+              for k, v in updates.items():
+                  escaped_v = v.replace("\\", "\\\\").replace('"', '\\"')
+                  line = f'{k} = "{escaped_v}"'
+                  pattern = re.compile(rf'^{re.escape(k)}\s*=.*$', re.MULTILINE)
+                  if pattern.search(content):
+                      content = pattern.sub(lambda _: line, content)
+                  else:
+                      if not content.endswith("\n"):
+                          content += "\n"
+                      content += line + "\n"
+
+              with open(fp, "w", encoding="utf-8") as f:
+                  f.write(content)
+              print(f"Updated Godot settings file: {fp}")
+          EOF
+
+      - name: 6. Import Project Resources & Export ARM64 APK
+        run: |
+          mkdir -p build
+          START_SEC=$(date +%s)
+          godot --headless --import --path .
+          godot --headless --verbose --export-debug "Android" build/MaribPoC.apk 2>&1 | tee /tmp/godot_export.log
+          END_SEC=$(date +%s)
+          ELAPSED=$((END_SEC - START_SEC))
+          echo "=== BUILD SUMMARY ===" | tee -a /tmp/build_summary.txt
+          echo "Export Duration: ${ELAPSED}s" | tee -a /tmp/build_summary.txt
+          ls -lh build/MaribPoC.apk | tee -a /tmp/build_summary.txt
+          df -h / | tee -a /tmp/build_summary.txt
+          if [ -n "$GITHUB_STEP_SUMMARY" ]; then
+            {
+              echo "### Godot 4.8 Android PoC Build Summary"
+              echo '```text'
+              cat /tmp/build_summary.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 7. Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MaribPoC-Android-ARM64
+          path: build/MaribPoC.apk
+          retention-days: 14
