@@ -112,12 +112,26 @@ jobs:
               print(f"Updated Godot settings file: {fp}")
           EOF
 
-      - name: 6. Import Project Resources & Export ARM64 APK
+      - name: 6. Import, Script Check & Export ARM64 APK
         run: |
+          set -o pipefail
           mkdir -p build
           START_SEC=$(date +%s)
-          godot --headless --import --path .
+
+          godot --headless --import --path . 2>&1 | tee /tmp/godot_import.log
+          godot --headless --quit --path . 2>&1 | tee /tmp/godot_smoke.log
+          if grep -qE "SCRIPT ERROR|Parse Error" /tmp/godot_import.log /tmp/godot_smoke.log; then
+            echo "Detected GDScript error before export!"
+            exit 1
+          fi
+
           godot --headless --verbose --export-debug "Android" build/MaribPoC.apk 2>&1 | tee /tmp/godot_export.log
+          if grep -qE "SCRIPT ERROR|Parse Error" /tmp/godot_export.log; then
+            echo "Detected GDScript error during export!"
+            exit 1
+          fi
+          test -f build/MaribPoC.apk
+
           END_SEC=$(date +%s)
           ELAPSED=$((END_SEC - START_SEC))
           echo "=== BUILD SUMMARY ===" | tee -a /tmp/build_summary.txt

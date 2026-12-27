@@ -22,36 +22,42 @@ func _notification(what: int) -> void:
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
-		var local_pos := get_global_transform_with_canvas().affine_inverse() * event.position
-		if event.pressed and _touch_index == -1:
+		var touch_ev: InputEventScreenTouch = event
+		var local_pos: Vector2 = get_global_transform_with_canvas().affine_inverse() * touch_ev.position
+		if touch_ev.pressed and _touch_index == -1:
 			if Rect2(Vector2.ZERO, size).has_point(local_pos):
-				_touch_index = event.index
+				_touch_index = touch_ev.index
 				_update_stick(local_pos)
 				get_viewport().set_input_as_handled()
-		elif not event.pressed and event.index == _touch_index:
+		elif not touch_ev.pressed and touch_ev.index == _touch_index:
 			_reset_stick()
 			get_viewport().set_input_as_handled()
 	elif event is InputEventScreenDrag:
-		if event.index == _touch_index:
-			var local_pos := get_global_transform_with_canvas().affine_inverse() * event.position
+		var drag_ev: InputEventScreenDrag = event
+		if drag_ev.index == _touch_index:
+			var local_pos: Vector2 = get_global_transform_with_canvas().affine_inverse() * drag_ev.position
 			_update_stick(local_pos)
 			get_viewport().set_input_as_handled()
 
 func _gui_input(event: InputEvent) -> void:
 	if _touch_index != -1:
 		return
-	if event is InputEventMouseButton and event.device != -1 and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			_mouse_active = true
-			_update_stick(event.position)
-		else:
-			_mouse_active = false
-			_reset_stick()
-	elif event is InputEventMouseMotion and event.device != -1 and _mouse_active:
-		_update_stick(event.position)
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if mb.device != -1 and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_mouse_active = true
+				_update_stick(mb.position)
+			else:
+				_mouse_active = false
+				_reset_stick()
+	elif event is InputEventMouseMotion:
+		var mm: InputEventMouseMotion = event
+		if mm.device != -1 and _mouse_active:
+			_update_stick(mm.position)
 
 func _update_stick(local_pos: Vector2) -> void:
-	var delta := local_pos - _center
+	var delta: Vector2 = local_pos - _center
 	if delta.length() > MAX_RADIUS:
 		delta = delta.normalized() * MAX_RADIUS
 	_knob_offset = delta
